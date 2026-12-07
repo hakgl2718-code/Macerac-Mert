@@ -1,0 +1,55 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #241c14;
+    background-image: linear-gradient(165deg, #c6b79c 0%, #9f8f74 28%, #6d604b 62%, #241c14 100%);
+    touch-action: none;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+    font-family: 'Barlow', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }
+
+  button {
+    touch-action: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.antakya-warm-backdrop {
+  background-color: #261e16;
+  background-image:
+    radial-gradient(circle at 78% 18%, rgba(226, 212, 187, 0.52) 0%, rgba(190, 173, 145, 0.18) 38%, rgba(38, 30, 22, 0) 70%),
+    linear-gradient(168deg, #cabaa0 0%, #a59479 30%, #6d604b 64%, #2d241b 88%, #18130e 100%);
+}
+
+.font-gta-display {
+  font-family: 'Impact', 'Anton', 'Arial Black', system-ui, sans-serif;
+  letter-spacing: 0.03em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.gta-text-stroke {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 3px #120d08;
+  text-shadow: 0 3px 0 #120d08, 0 5px 12px rgba(0, 0, 0, 0.75);
+}
+
+.gta-text-stroke-sm {
+  paint-order: stroke fill;
+  -webkit-text-stroke: 2px #120d08;
+  text-shadow: 0 2px 0 #120d08;
+}

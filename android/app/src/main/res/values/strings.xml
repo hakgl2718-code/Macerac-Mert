@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Maceracı Mert</string>
+    <string name="title_activity_main">Maceracı Mert</string>
+    <string name="package_name">com.antakya.maceracimert</string>
+    <string name="custom_url_scheme">com.antakya.maceracimert</string>
+</resources>

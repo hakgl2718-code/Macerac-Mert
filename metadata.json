@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Remix Remix Remix Remix Hatay Life: Açık Dünya",
+  "description": "Hatay temalı, tamamen Türkçe ve San Andreas tarzı sürükleyici bir açık dünya macera oyunu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
