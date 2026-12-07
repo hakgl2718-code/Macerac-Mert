@@ -64,6 +64,7 @@ import {
   createPlayerModel,
   createVehicleModel,
   resetModelCaches,
+  setPedestrianDetail,
   setVehicleDriverMode,
 } from './models';
 import { CharacterVariant, createContactShadowTexture, preloadExternalTextures } from './textures';
@@ -152,6 +153,10 @@ function loadSavedGraphicsQuality(): GraphicsQuality {
     }
   } catch {
     // Ignore storage access restrictions
+  }
+  // First launch on phones/tablets defaults to the lighter preset
+  if (typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile|wv/i.test(navigator.userAgent)) {
+    return 'medium';
   }
   return 'high';
 }
@@ -244,6 +249,9 @@ interface WorldVehicle {
   hitFlash: number;
   activeInTraffic: boolean;
   sirenPhaseOffset: number;
+  stuckTimer?: number;
+  waitTimer?: number;
+  patienceTimer?: number;
 }
 
 let cachedSoftwareGl: boolean | null = null;
@@ -295,6 +303,11 @@ interface WorldPedestrian {
   crosswalkAxis?: 'ns' | 'ew';
   crosswalkInter?: { x: number; z: number };
   activeInCrowd: boolean;
+  blockedTimer?: number;
+  stuckClock?: number;
+  stuckStrikes?: number;
+  lastCheckX?: number;
+  lastCheckZ?: number;
 }
 
 interface WorldPickup {
@@ -799,7 +812,8 @@ export class HatayGameEngine {
     this.applyGraphicsQuality(false);
 
     // 3 pooled dynamic PointLights that snap to the closest streetlamps around the player at night
-    for (let i = 0; i < 3; i++) {
+    // (skipped on phones: 3 always-on point lights cost every pixel of every lit material)
+    for (let i = 0; i < (this.isMobileDevice ? 0 : 3); i++) {
       const pl = new THREE.PointLight(0xffcf70, 0, 38, 1.35);
       pl.position.set(0, 5.4, 0);
       this.scene.add(pl);
@@ -2303,7 +2317,7 @@ export class HatayGameEngine {
 
     // Snap 3 dynamic PointLights to the nearest 3 streetlamps around the player at dusk/night
     const nightStreetStrength = Math.max(p.nightMix, p.sunsetMix * 0.5);
-    if (nightStreetStrength > 0.15 && this.worldDyn.streetLampPositions.length >= 3) {
+    if (nightStreetStrength > 0.15 && this.streetPoolLights.length >= 3 && this.worldDyn.streetLampPositions.length >= 3) {
       let b0 = 0;
       let b1 = 1;
       let b2 = 2;
@@ -2344,7 +2358,7 @@ export class HatayGameEngine {
   }
 
   private tick(rawDt: number) {
-    const dt = Math.min(rawDt, 0.033);
+    const dt = Math.min(rawDt, 0.05);
     this.elapsed += dt;
     this.animTick = (this.animTick + 1) & 0x7fffffff;
 
@@ -3505,22 +3519,34 @@ export class HatayGameEngine {
         v.rig.group.visible = false;
         if ((i + this.animTick) % 6 !== 0) continue;
         const stepDt = Math.min(0.18, dt * 6);
-        const wp = route[v.aiWaypointIdx % route.length];
-        const dx = wp.x - v.x;
-        const dz = wp.z - v.z;
-        const distWp = Math.hypot(dx, dz);
-        if (distWp < 4.5) {
-          v.aiWaypointIdx = (v.aiWaypointIdx + 1) % route.length;
+        // Follow the lane polyline exactly (no free steering) so hidden cars can never cut through buildings
+        const nR = route.length;
+        const wpI = v.aiWaypointIdx % nR;
+        const wp = route[wpI];
+        const prevWp = route[(wpI + nR - 1) % nR];
+        const sdx = wp.x - prevWp.x;
+        const sdz = wp.z - prevWp.z;
+        const segLen = Math.hypot(sdx, sdz);
+        if (segLen < 0.4) {
+          v.aiWaypointIdx = (wpI + 1) % nR;
+          continue;
         }
-        const nextWp = route[v.aiWaypointIdx % route.length];
-        const desiredYaw = Math.atan2(nextWp.x - v.x, nextWp.z - v.z);
-        v.yaw = stepAngleSmooth(v.yaw, desiredYaw, 5.5, stepDt);
+        const ux = sdx / segLen;
+        const uz = sdz / segLen;
         const cruise = v.spec.kind === 'dolmus' ? 9.5 : 12.2;
+        const proj = Math.max(0, (v.x - prevWp.x) * ux + (v.z - prevWp.z) * uz);
+        const along = Math.min(segLen, proj + cruise * stepDt);
+        v.x = prevWp.x + ux * along;
+        v.z = prevWp.z + uz * along;
+        v.yaw = Math.atan2(ux, uz);
         v.speed = cruise;
-        v.vx = Math.sin(v.yaw) * cruise;
-        v.vz = Math.cos(v.yaw) * cruise;
-        v.x += v.vx * stepDt;
-        v.z += v.vz * stepDt;
+        v.vx = ux * cruise;
+        v.vz = uz * cruise;
+        if (along >= segLen - 0.4) {
+          v.aiWaypointIdx = (wpI + 1) % nR;
+        }
+        v.stuckTimer = 0;
+        v.waitTimer = 0;
         continue;
       }
 
@@ -3586,7 +3612,10 @@ export class HatayGameEngine {
         targetZ = this.playerZ;
       } else {
         const distWp = Math.hypot(targetX - v.x, targetZ - v.z);
-        if (distWp < 3.6) {
+        const prevWpP = route[(v.aiWaypointIdx + route.length - 1) % route.length];
+        const passedWp =
+          distWp < 12 && (wp.x - v.x) * (wp.x - prevWpP.x) + (wp.z - v.z) * (wp.z - prevWpP.z) < 0;
+        if (distWp < 3.6 || passedWp) {
           v.aiWaypointIdx = (v.aiWaypointIdx + 1) % route.length;
           const nextWp = route[v.aiWaypointIdx % route.length];
           targetX = nextWp.x;
@@ -3617,6 +3646,31 @@ export class HatayGameEngine {
 
       let throttle = sensor.throttle;
       let shouldBrake = sensor.shouldBrake;
+
+      // Deadlock breaker: two cars (or a car + a waiting pedestrian) politely blocking each other forever
+      const yieldHazard = sensor.hazardReason === 'crossing' || sensor.hazardReason === 'pedestrian';
+      const isWaiting = shouldBrake && Math.abs(v.speed) < 0.6 && yieldHazard;
+      v.waitTimer = isWaiting ? (v.waitTimer ?? 0) + stepDt : 0;
+      if ((v.patienceTimer ?? 0) > 0) {
+        v.patienceTimer = (v.patienceTimer ?? 0) - stepDt;
+        if (yieldHazard) {
+          throttle = 0.32;
+          shouldBrake = false;
+        }
+      } else if ((v.waitTimer ?? 0) > 5) {
+        v.patienceTimer = 3;
+        v.waitTimer = 0;
+      }
+
+      // Wedge watchdog: pushing the throttle (no hazard) yet not moving = stuck against a wall/curb
+      const wedged = behavior === 'patrol' && sensor.hazardReason === 'none' && !shouldBrake && Math.abs(v.speed) < 0.35;
+      const hardDeadlock = behavior === 'patrol' && sensor.hazardReason !== 'signal' && Math.abs(v.speed) < 0.35;
+      v.stuckTimer = wedged ? (v.stuckTimer ?? 0) + stepDt : hardDeadlock ? (v.stuckTimer ?? 0) + stepDt * 0.2 : 0;
+      if ((v.stuckTimer ?? 0) > 4 && (distPlayer > 28 || (v.stuckTimer ?? 0) > 9)) {
+        this.recoverVehicleToRoute(v);
+        continue;
+      }
+
       if (behavior === 'ram_telegraph') {
         throttle = 0.72;
         shouldBrake = false;
@@ -3669,6 +3723,68 @@ export class HatayGameEngine {
 
       this.syncVehicleMesh(v, dt);
     }
+  }
+
+  /** Puts a wedged/deadlocked AI car back onto the nearest free spot of its own lane route. */
+  private recoverVehicleToRoute(v: WorldVehicle) {
+    const route = ROAD_LANE_ROUTES[v.routeIdx % ROAD_LANE_ROUTES.length];
+    const n = route.length;
+    let best = 0;
+    let bestD = Infinity;
+    for (let k = 0; k < n; k++) {
+      const d = (route[k].x - v.x) * (route[k].x - v.x) + (route[k].z - v.z) * (route[k].z - v.z);
+      if (d < bestD) {
+        bestD = d;
+        best = k;
+      }
+    }
+    const baseY = v.routeIdx >= 26 && v.routeIdx <= 28 ? 5.0 : v.routeIdx >= 29 && v.routeIdx <= 31 ? -4.0 : 0;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const i0 = (best + attempt * 2) % n;
+      const p0 = route[i0];
+      const p1 = route[(i0 + 1) % n];
+      const nx = p0.x + (p1.x - p0.x) * 0.3;
+      const nz = p0.z + (p1.z - p0.z) * 0.3;
+      if (this.isNearVehicleObstacle(nx, nz)) continue;
+      v.x = nx;
+      v.z = nz;
+      v.y = getSurfaceHeightAt(nx, nz, baseY);
+      v.yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+      v.aiWaypointIdx = (i0 + 1) % n;
+      break;
+    }
+    v.vx = 0;
+    v.vz = 0;
+    v.speed = 0;
+    v.steerAngle = 0;
+    v.stuckTimer = 0;
+    v.waitTimer = 0;
+    v.patienceTimer = 0;
+    this.syncVehicleMesh(v, 0.016);
+  }
+
+  /** Hidden pedestrians glide along their sidewalk polyline (never straight through walls). */
+  private advancePedAlongPath(p: WorldPedestrian, speed: number, stepDt: number, reach: number) {
+    const n = p.waypoints.length;
+    const idx = p.wpIdx % n;
+    const wp = p.waypoints[idx];
+    const prev = p.waypoints[(idx + n - 1) % n];
+    const sdx = wp.x - prev.x;
+    const sdz = wp.z - prev.z;
+    const segLen = Math.hypot(sdx, sdz);
+    if (segLen < 0.5) {
+      p.wpIdx = (idx + 1) % n;
+      return;
+    }
+    const ux = sdx / segLen;
+    const uz = sdz / segLen;
+    const proj = Math.max(0, (p.x - prev.x) * ux + (p.z - prev.z) * uz);
+    const along = Math.min(segLen, proj + speed * stepDt);
+    p.x = prev.x + ux * along;
+    p.z = prev.z + uz * along;
+    p.yaw = Math.atan2(ux, uz);
+    p.walkDist += speed * stepDt;
+    if (along >= segLen - reach) p.wpIdx = (idx + 1) % n;
   }
 
   private isNearVehicleObstacle(x: number, z: number): boolean {
@@ -3977,6 +4093,7 @@ export class HatayGameEngine {
       }
       p.rig.group.visible = isVisible;
       p.rig.shadowDisc.visible = isVisible && distPlayer < 46;
+      if (isVisible) setPedestrianDetail(p.rig, distPlayer < (this.isMobileDevice ? 16 : 28));
       p.turnCooldown = Math.max(0, p.turnCooldown - dt);
       p.chatCooldown = Math.max(0, p.chatCooldown - dt);
       const nearOrEvenFrame = distPlayer <= 44 || ((i + this.animTick) & 1) === 0;
@@ -4195,14 +4312,7 @@ export class HatayGameEngine {
         if (!isVisible && distPlayer > pedVisDist) {
           if ((i + this.animTick) % 6 !== 0) continue;
           const stepDt = Math.min(0.18, dt * 6);
-          const wp = p.waypoints[p.wpIdx % p.waypoints.length];
-          if (Math.hypot(wp.x - p.x, wp.z - p.z) < 1.1) {
-            p.wpIdx = (p.wpIdx + 1) % p.waypoints.length;
-          }
-          const targetWp = p.waypoints[p.wpIdx % p.waypoints.length];
-          p.yaw = Math.atan2(targetWp.x - p.x, targetWp.z - p.z);
-          p.x += Math.sin(p.yaw) * 3.4 * stepDt;
-          p.z += Math.cos(p.yaw) * 3.4 * stepDt;
+          this.advancePedAlongPath(p, 3.4, stepDt, 1.1);
           continue;
         }
         const wp = p.waypoints[p.wpIdx % p.waypoints.length];
@@ -4225,10 +4335,16 @@ export class HatayGameEngine {
         const aboutToEnterRoad = !onAsphalt && isPointOnAsphaltRoad(nextStepX, nextStepZ, -0.3);
         const carTooClose = this.isNearVehicleObstacle(nextStepX, nextStepZ);
 
+        if (aboutToEnterRoad && carTooClose && walkSignal === 'green') {
+          p.blockedTimer = (p.blockedTimer ?? 0) + dt;
+        } else {
+          p.blockedTimer = 0;
+        }
+
         let moved = false;
         if (p.pauseTimer > 0) {
           p.pauseTimer -= dt;
-        } else if (aboutToEnterRoad && (walkSignal !== 'green' || carTooClose)) {
+        } else if (aboutToEnterRoad && (walkSignal !== 'green' || (carTooClose && (p.blockedTimer ?? 0) < 3))) {
           p.socialState = 'waiting_crosswalk';
         } else {
           p.socialState = 'walking';
@@ -4269,16 +4385,7 @@ export class HatayGameEngine {
       if (!isVisible && distPlayer > pedVisDist) {
         if ((i + this.animTick) % 6 !== 0) continue;
         const stepDt = Math.min(0.18, dt * 6);
-        const wp = p.waypoints[p.wpIdx % p.waypoints.length];
-        if (Math.hypot(wp.x - p.x, wp.z - p.z) < 1.8) {
-          p.wpIdx = (p.wpIdx + 1) % p.waypoints.length;
-        }
-        const nextWp = p.waypoints[p.wpIdx % p.waypoints.length];
-        p.yaw = Math.atan2(nextWp.x - p.x, nextWp.z - p.z);
-        const speed = 3.45 + (i % 5) * 0.22;
-        p.x += Math.sin(p.yaw) * speed * stepDt;
-        p.z += Math.cos(p.yaw) * speed * stepDt;
-        p.walkDist += speed * stepDt;
+        this.advancePedAlongPath(p, 3.45 + (i % 5) * 0.22, stepDt, 1.8);
         continue;
       }
 
@@ -4381,7 +4488,7 @@ export class HatayGameEngine {
               const distSq = sdx * sdx + sdz * sdz;
               if (distSq > 0.0001 && distSq < 1.1) {
                 const dist = Math.sqrt(distSq);
-                const push = (1.05 - dist) * 0.55;
+                const push = (1.05 - dist) * 0.85;
                 sepX += (sdx / dist) * push;
                 sepZ += (sdz / dist) * push;
               }
@@ -4399,6 +4506,38 @@ export class HatayGameEngine {
           p.turnCooldown = 0.85;
         }
         p.walkDist += speed * dt;
+      }
+
+      if (blockedByCar) {
+        p.blockedTimer = (p.blockedTimer ?? 0) + dt;
+        if (p.blockedTimer > 2) {
+          p.wpIdx = (p.wpIdx + 1) % p.waypoints.length;
+          p.blockedTimer = 0;
+        }
+      } else {
+        p.blockedTimer = 0;
+      }
+
+      // Wedge watchdog: walking but barely moving for 2.5 s -> skip waypoint, then re-seat on the path
+      p.stuckClock = (p.stuckClock ?? 0) + dt;
+      if (p.stuckClock > 2.5) {
+        const moved2 = Math.hypot(p.x - (p.lastCheckX ?? p.x - 9), p.z - (p.lastCheckZ ?? p.z - 9));
+        if (moved2 < 0.35 && !blockedByCar) {
+          p.stuckStrikes = (p.stuckStrikes ?? 0) + 1;
+          p.wpIdx = (p.wpIdx + 1) % p.waypoints.length;
+          if (p.stuckStrikes >= 2) {
+            const n = p.waypoints.length;
+            const back = p.waypoints[(p.wpIdx + n - 1) % n];
+            p.x = back.x;
+            p.z = back.z;
+            p.stuckStrikes = 0;
+          }
+        } else {
+          p.stuckStrikes = 0;
+        }
+        p.lastCheckX = p.x;
+        p.lastCheckZ = p.z;
+        p.stuckClock = 0;
       }
 
       if (isVisible) {
@@ -4882,6 +5021,11 @@ export class HatayGameEngine {
   private loopStep() {
     if (this.disposed) return;
     const now = performance.now();
+    // Phones: cap at ~30 fps (saves heat & battery, keeps frame pacing even on 90/120 Hz screens)
+    if (this.isMobileDevice && now - this.lastTimeMs < 30) {
+      this.scheduleNextTick();
+      return;
+    }
     const rawDt = (now - this.lastTimeMs) / 1000;
     this.lastTimeMs = now;
     this.tick(rawDt);

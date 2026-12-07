@@ -84,6 +84,9 @@ export interface PlayerRig {
   rightShin: THREE.Group;
   head: THREE.Group;
   shadowDisc: THREE.Mesh;
+  /** Small face/joint meshes that are hidden on far pedestrians to save draw calls */
+  detailMeshes: THREE.Object3D[];
+  detailOn: boolean;
 }
 
 export type VehicleDriverMode = 'none' | 'civilian' | 'police' | 'player';
@@ -865,6 +868,7 @@ export function createPlayerModel(
   const group = new THREE.Group();
   const bodyGroup = new THREE.Group();
   group.add(bodyGroup);
+  const detailMeshes: THREE.Object3D[] = [];
 
   const geos = getSharedCharGeos();
   const mats = getCharVariantMats(variant, anisotropy, uniformVariant);
@@ -885,10 +889,12 @@ export function createPlayerModel(
   const buckle = new THREE.Mesh(geos.buckleGeo, mats.buckleMat);
   buckle.position.set(0, 0.805, 0.162);
   bodyGroup.add(belt, buckle);
+  detailMeshes.push(buckle);
 
   const collar = new THREE.Mesh(geos.collarGeo, mats.torsoMat);
   collar.position.set(0, 1.405, 0.006);
   bodyGroup.add(collar);
+  detailMeshes.push(collar);
 
   const neck = new THREE.Mesh(geos.neckGeo, mats.skinMat);
   neck.position.set(0, 1.44, 0);
@@ -906,12 +912,14 @@ export function createPlayerModel(
   nose.scale.set(isWoman ? 0.84 : 1.0, isWoman ? 0.88 : 1.0, isWoman ? 0.84 : 1.0);
   nose.position.set(0, -0.01, 0.184);
   head.add(nose);
+  detailMeshes.push(nose);
 
   const leftEar = new THREE.Mesh(geos.earGeo, mats.skinMat);
   leftEar.position.set(-0.175, -0.01, 0);
   const rightEar = new THREE.Mesh(geos.earGeo, mats.skinMat);
   rightEar.position.set(0.175, -0.01, 0);
   head.add(leftEar, rightEar);
+  detailMeshes.push(leftEar, rightEar);
 
   const hairTop = new THREE.Mesh(geos.hairGeo, mats.hairMat);
   hairTop.scale.set(0.98, 1.05, 1.02);
@@ -936,11 +944,13 @@ export function createPlayerModel(
     brow.position.set(sx * 0.062, isWoman ? 0.066 : 0.064, 0.168);
     brow.rotation.z = sx * (isWoman ? -0.13 : -0.1);
     head.add(sclera, iris, brow);
+    detailMeshes.push(sclera, iris, brow);
   }
   const mouth = new THREE.Mesh(geos.mouthGeo, mats.mouthMat);
   if (isWoman) mouth.scale.set(0.86, 0.95, 1.0);
   mouth.position.set(0, -0.068, 0.165);
   head.add(mouth);
+  detailMeshes.push(mouth);
 
   if (variant === 'player') {
     // Maceracı Mert's styled front hair quiff & beveled explorer rucksack + sleeping roll
@@ -991,6 +1001,7 @@ export function createPlayerModel(
     const shoulderCap = new THREE.Mesh(geos.elbowGeo, mats.sleeveMat);
     shoulderCap.scale.set(1.12, 1.0, 1.12);
     upper.add(shoulderCap);
+    detailMeshes.push(shoulderCap);
 
     const forearmGroup = new THREE.Group();
     forearmGroup.position.set(0, -0.23, 0);
@@ -1000,6 +1011,7 @@ export function createPlayerModel(
     hand.scale.set(0.84, 1.24, 0.96);
     hand.position.set(0, -0.245, 0.01);
     forearmGroup.add(elbowCap, forearmMesh, hand);
+    detailMeshes.push(elbowCap);
     upper.add(forearmGroup);
     return { upper, forearmGroup };
   };
@@ -1024,6 +1036,7 @@ export function createPlayerModel(
     const shoeUpper = new THREE.Mesh(geos.shoeUpperGeo, mats.shoeUpperMat);
     shoeUpper.position.set(0, -0.39, 0);
     shinGroup.add(kneeCap, shinMesh, shoeSole, shoeUpper);
+    detailMeshes.push(kneeCap);
     thigh.add(shinGroup);
     return { thigh, shinGroup };
   };
@@ -1080,7 +1093,17 @@ export function createPlayerModel(
     rightShin,
     head,
     shadowDisc,
+    detailMeshes,
+    detailOn: true,
   };
+}
+
+/** Toggles tiny face/joint meshes (eyes, ears, nose, mouth, caps) - ~15 draw calls saved per far pedestrian. */
+export function setPedestrianDetail(rig: PlayerRig, on: boolean): void {
+  if (rig.detailOn === on) return;
+  rig.detailOn = on;
+  const list = rig.detailMeshes;
+  for (let i = 0; i < list.length; i++) list[i].visible = on;
 }
 
 function buildSculptedCarGeometry(spec: VehicleSpec): THREE.BufferGeometry {
@@ -2282,9 +2305,9 @@ export function createVehicleModel(
 
   // Main chassis & roof cast clean directional shadows; wheels skip shadow pass (covered by body + contact disc)
   if (!isSoftwareGl) {
-    bodyMesh.castShadow = true;
+    bodyMesh.castShadow = !isMobileDevice;
     bodyMesh.receiveShadow = true;
-    roofPanel.castShadow = true;
+    roofPanel.castShadow = !isMobileDevice;
     roofPanel.receiveShadow = true;
   }
 
